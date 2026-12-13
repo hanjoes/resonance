@@ -1,12 +1,26 @@
-# Resonance 分阶段集成与实现方案
+# Resonance 分阶段集成与实现方案（含 TDD 增补）
 
-资料来源：审定版 Page 用 WebFetch 打开返回 403，所以改用仓库 `hanjoes/resonance` 里 PR #1 分支 `docs/architecture-report` 上的 `docs/architecture-report.md`，这份文件自述是该 Page 的 Markdown 转换版。PR #1 目前仍是 OPEN，`main` 上还没有 `docs/`。我没有改仓库，也没有推送任何东西。
+**资料来源与核对**
+- 审定版 Page 用 WebFetch 打开时返回 403，所以以仓库 `hanjoes/resonance` 中 PR #1 分支 `docs/architecture-report` 上的 `docs/architecture-report.md` 为准。这份文件自述是该 Page 的 Markdown 转换版。PR #1 目前仍是 OPEN，`main` 上还没有 `docs/`。
+- **截断核对**：本次增补前，我把现稿 `implementation-plan.md` 和仓库 `docs/implementation-plan` 分支（PR #2）逐字节比对过，两者一致，共 198 行、17676 字节，文件以「待用户决定」第 2 条结尾。P8 后半、依赖清单、冲突清单、未做清单和待决事项都在，**现稿本身没有截断**。被截掉约 2600 字的是转发消息，不是文件。本增补稿完整保留了原有内容。
+- 我没有改仓库，也没有推送任何东西。
 
 ## 结论
-1. **第一阶段直接用本机 `livekit-server --dev`，不做纯 WebRTC P2P。** P2P 要临时造一个信令服务器，可能还要 coturn，而这两样最终架构里都没有，做完只能扔掉。`--dev` 同样不依赖公网，在本机就能跑通信令、媒体和令牌，Electron 里写的语音代码可以一路保留到最终版。P2P 唯一的额外价值是把「Electron 麦克风权限问题」和「LiveKit 问题」分开排查，这件事用一个 `getUserMedia` 电平条就够了（见 P0）。
-2. **一共 9 步（P0–P8），每一步都有可复现的验收标准。** 顺序是：语音 → Hub → 文字 → 历史 → 40 人上限 → UI → 打包 → 上云。语音放在最前面，因为它是最大的未知项。
-3. **「只开 443、走 TURN/TLS」这条路径本地无法真实复现，列为上云后的验证项。** 已证实 `--dev` 默认不开 TURN。40 人上限中 Hub 那部分可以在本地完整验证；SFU 部分用 `lk perf load-test` 在本地粗测，带宽和 NAT 只能上云再验。
-4. **和仓库现有文档有冲突，见第 4 节。** 最重要的一条：审定版说 electron-builder 默认会做 ad-hoc 签名，但现在的版本已经不做了。
+1. **第一阶段直接用本机 `livekit-server --dev`，不做纯 WebRTC P2P。**
+   - P2P 要临时搭一个信令服务器，可能还要 coturn，而这两样最终架构里都没有，做完只能扔掉。
+   - `--dev` 同样不依赖公网，本机就能跑通信令、媒体和令牌，Electron 里写的语音代码可以一路保留到最终版。
+   - P2P 唯一的额外价值，是把「Electron 麦克风权限问题」和「LiveKit 问题」分开排查。这件事用一个 `getUserMedia` 电平条就够了（见 P0）。
+2. **一共 9 步（P0–P8），每一步都有可复现的验收标准。**
+   - 顺序是：语音 → Hub → 文字 → 历史 → 40 人上限 → UI → 打包 → 上云。
+   - 语音放在最前面，因为它是最大的未知项。
+3. **「只开 443、走 TURN/TLS」这条路径本地无法真实复现，列为上云后的验证项。** `--dev` 默认不开 TURN（已证实）。
+   - 40 人上限中，Hub 那部分可以在本地完整验证。
+   - SFU 部分用 `lk perf load-test` 在本地粗测；带宽和 NAT 只能上云再验。
+4. **测试框架只用 Node 标准库 `node:test`**，不引入 Vitest、Jest，也不引入 Playwright。
+   - Hub 的逻辑和协议、渲染进程里的纯函数、令牌交叉验证，都用 `node:test` 自动化。
+   - Electron 窗口层面的行为，比如系统权限框、「取消」退出、macOS「仍要打开」，保留手工验收。
+   - 每一步都按「红 → 绿 → 重构」推进。
+5. **和仓库现有文档有冲突，见第 5 节。** 最重要的一条：审定版说 electron-builder 默认会做 ad-hoc 签名，但现在的版本已经不做了。
 
 ## 1. 本地开发环境（已证实）
 | 事实 | 来源 |
@@ -34,16 +48,21 @@ flowchart LR
     HUB["Hub：Node + ws + SQLite"]
     LK["livekit-server --dev 127.0.0.1:7880"]
     LKCLI["lk：令牌 / 假发言人 / load-test"]
+    T["node:test：单元 / 集成 / 交叉验证"]
   end
   E1 & E2 -- "ws 聊天/令牌" --> HUB
   E1 & E2 -- "WebRTC 信令+音频" --> LK
   LKCLI --> LK
   HUB -. "HS256 令牌" .-> E1
+  T -- "ws 客户端" --> HUB
+  T -- "lk CLI / 参与者列表" --> LK
 ```
-本地环境里没有额外的信令服务器，也没有 coturn。`lk` 只是开发工具，不进产品。
+本地环境里没有额外的信令服务器，也没有 coturn。`lk` 和 `node:test` 只是开发与测试工具，不进产品。
 
-## 2. 分阶段方案
-每一步都只建立在上一步已验收的基础上。
+## 2. 分阶段方案（每步含测试设计）
+- 每一步都只建立在上一步已验收的基础上。
+- 每步的测试按「先写测试（红）→ 实现（绿）→ 重构」推进，流程见第 3 节。
+- **U** 表示单元测试，**I** 表示集成测试，**M** 表示手工验收。
 
 ### P0 Electron 壳 + 麦克风自检
 - **交付物**
@@ -55,6 +74,13 @@ flowchart LR
   2. 说话时电平条跳动。
   3. 拒绝授权后显示明确的错误提示。
 - **衔接**：电平条是一次性诊断，P1 合并时删掉；窗口壳和权限处理保留。
+- **测试设计**
+  - **U**：把权限判断抽成纯函数 `allowPermission(permission) => boolean`，断言：`media` 返回 true，`geolocation`、`notifications`、`midi` 返回 false。
+    - 不建抽象层：这个函数只在权限处理回调这一处使用，抽出来只是为了能在 Node 里测它。
+  - **M**：上面的验收 1–3。系统授权框和真实麦克风无法自动化，电平条跳动只能靠人眼看。
+    - 假设备开关 `--use-fake-device-for-media-stream` 能让 getUserMedia 返回测试信号，但要判断的是「人说话时电平跳动」，所以 P0 仍以真人说话为准。
+  - **覆盖率**：不设门槛。这一步几乎全是 Electron 和 DOM 代码。
+  - **通过标准**：U 全绿，M 三条全部通过。
 
 ### P1 本地语音：Electron + `livekit-server --dev`（不含 Hub）
 - **交付物**
@@ -68,11 +94,20 @@ flowchart LR
   4. 点静音后对方听不到，再点一次恢复。
   5. 局域网测试：服务端用 `--bind 0.0.0.0` 启动；如果音频不通，改成 `--bind <局域网 IP>`，必要时再加 `--node-ip`（推断）。
 - **衔接**：这里的语音模块会一直保留到最终版。
+- **测试设计**
+  - **U（静音状态）**：纯函数 `nextMute(muted) => !muted`，再加一个把状态映射到音轨 `enabled` 的小函数。断言：连续调用两次回到原值；`muted=true` 时 `enabled=false`。
+  - **I（LiveKit 通路，不经 Electron）**：Node 里用 `child_process` 起 `livekit-server --dev`（或者要求先手工起好），再 `lk perf load-test --audio-publishers 1`，轮询 `lk room participants list --json`。
+    - 断言：出现 1 个模拟发言人，并且它有音频轨道。
+    - 验证的是 SFU 能接受连接、发布和订阅，**不能**证明「听得到」。
+  - **M**：验收 1–5，包括真人耳听、静音后对方是否真的听不到、局域网连通。
+    - 自动化可以验证「轨道已发布」，但音频内容和可懂度要靠人听。
+  - **覆盖率**：不设门槛。
+  - **通过标准**：U 和 I 全绿，M 全部通过。
 
 ### P2 最小 Hub + ID 页
 - **交付物**
   - **Hub**：Node 单进程，用 `ws` 加一张内存 ID 表。加入成功返回令牌；ID 已被占用返回 `id_taken`；ws 断开时释放 ID。
-  - **令牌**：用 `node:crypto` 自己签 HS256，不引 SDK。令牌格式见[官方文档](https://docs.livekit.io/frontends/authentication/tokens/)，推断十几行代码就够，验收第 4 条会检验 LiveKit 认不认。
+  - **令牌**：用 `node:crypto` 自己签 HS256，不引 SDK。令牌格式见[官方文档](https://docs.livekit.io/frontends/authentication/tokens/)，推断十几行代码就够。验收第 4 条会检验 LiveKit 认不认。
   - **ID 页**：一个输入框，加「生成」「确认」「取消」三个按钮。「生成」产生 `urn:uuid:` + `crypto.randomUUID()`，生成后仍可编辑。
   - **校验**：去掉首尾空白，不能为空，最长 128 个字符。
 - **验收**
@@ -82,6 +117,46 @@ flowchart LR
   4. 用 Hub 签的令牌能加入 LiveKit，`lk room participants list` 里显示的 identity 就是填的 ID。
   5. 关窗后，同一个 ID 可以重新登录。
 - **衔接**：用 Hub 签发的令牌替换手填令牌，删掉两个输入框，LiveKit 地址改成构建时写入的常量。
+- **测试设计**
+  - **U（ID 表）**
+    - 首次 `join("alice")` 返回 ok。
+    - 再次 `join("alice")` 返回 `id_taken`。
+    - `release("alice")` 之后再 join 成功。
+    - `" alice "` 和 `"alice"` 视为同一个 ID。
+    - 空串、纯空白、129 个字符都返回 `invalid_id`。
+  - **U（令牌）**
+    - 解码 payload 后断言：`sub` 等于 ID，`video.room` 等于固定房间名，`video.roomJoin` 为 true，`exp` 大于 `nbf`。
+    - 用同一密钥重算 HMAC，断言签名一致。
+  - **U（令牌交叉验证，devDependency）**
+    - 用 `livekit-server-sdk` 的 `TokenVerifier.verify()` 校验 Hub 签的令牌，断言不抛错，且 `identity` 等于 ID（[server SDK README](https://github.com/livekit/node-sdks)）。
+    - 它只在测试里使用，不进产品依赖。
+  - **U（生成按钮，渲染进程纯函数）**：`newId()` 返回值匹配 `^urn:uuid:[0-9a-f-]{36}$`；调用 1000 次，结果全部唯一。
+  - **I（ws 协议）**
+    - 起一个 Hub 监听随机端口，用 `ws` 客户端连两次。
+    - 断言：第一个客户端收到 `joined` 和令牌；第二个收到 `error`，`code` 为 `id_taken`。
+    - 关闭第一个连接后，第二个重新加入成功。
+  - **I（LiveKit 接受令牌）**：用 Hub 令牌执行 `lk room join`，断言 `lk room participants list` 里出现该 identity。
+  - **M**：验收 3（「取消」退出进程），以及验收 4 的音频部分（能入房并且听得到）。
+  - **覆盖率**：Hub 核心逻辑（ID 表、校验、令牌）行覆盖率 ≥ 85%，用 `--test-coverage-include` 限定统计范围。
+  - **通过标准**：U 和 I 全绿，并达到覆盖率门槛，M 通过。
+- **TDD 示例（id_taken）**
+  1. **红**：先写测试，此时 `ids.js` 还不存在。
+     ```js
+     import { test } from 'node:test';
+     import assert from 'node:assert/strict';
+     import { createRegistry } from '../hub/ids.js';
+
+     test('同一 ID 第二次加入返回 id_taken', () => {
+       const reg = createRegistry();
+       assert.equal(reg.join('alice').ok, true);
+       assert.equal(reg.join('alice').error, 'id_taken');
+     });
+     ```
+     运行 `npm test`，报 `ERR_MODULE_NOT_FOUND`，测试失败。
+  2. **绿**：写最少的实现。`createRegistry` 内部用一个 `Set`：已有该 ID 就返回 `{ error: 'id_taken' }`，否则加入并返回 `{ ok: true }`。再次运行，测试通过。
+  3. **继续红绿**：逐条补上规范化、释放、非法 ID 的测试，每条都先看它失败，再实现。
+  4. **重构**：在测试全绿的前提下整理代码，比如把 trim 和长度检查合成一个 `normalize` 函数。不新增抽象层。
+  5. 之后把同样的行为搬到 ws 协议层，写成集成测试，同样先红后绿。
 
 ### P3 在线列表 + 文字聊天（只存内存）
 - **交付物**
@@ -95,6 +170,23 @@ flowchart LR
   3. 用 `kill -STOP` 冻住一个客户端，大约 60 秒内 Hub 断开它并广播 `user_left`。
   4. 发送非法 JSON 或超长消息后，Hub 仍然存活。
 - **衔接**：只是新增消息类型，P2 的逻辑保持不变。
+- **测试设计**
+  - **U（消息校验）**：`validateChat` 对 2000 字返回 ok，对 2001 字返回 `too_long`；对空串或非字符串返回 `invalid`。
+  - **U（心跳，用假时钟）**：`node:test` 的 MockTimers 在 v23.1.0 起稳定（已证实：[Node 测试文档](https://nodejs.org/api/test.html)）。
+    - 用一个假 socket 对象，记录 `ping` 和 `terminate` 的调用次数。
+    - `timers.tick(30000)` 后断言发出了一次 ping；再 tick 一次且期间没有 pong，断言调用了 `terminate`。
+    - 如果中间收到过 pong，断言没有调用 `terminate`。
+    - 这样不用真等 60 秒。
+  - **U（渲染数据）**：`formatMessage({sender_id, text})` 这类纯函数在 Node 里测试。凡是调用 `textContent` 的 DOM 代码不做单测，放进 M。
+  - **I（广播）**
+    - 3 个 ws 客户端加入，断言每个客户端收到的在线列表都是这 3 个 ID。
+    - 依次发送 5 条消息，断言三个客户端收到的顺序完全一致，且都带 `sender_id`。
+    - 关闭一个客户端，断言其余客户端收到 `user_left`。
+  - **I（健壮性）**：发送 `"{bad json"` 和 5000 字的消息，断言发送方收到 `error`，Hub 进程仍在，其他客户端还能正常收发。
+  - **M**：验收 3 的 `kill -STOP` 场景。自动化里用假时钟覆盖心跳逻辑；真实的 TCP 半开连接行为保留一次手工验证。
+  - **M**：发送 `<img src=x onerror=alert(1)>`，页面上原样显示为文字，不弹窗。
+  - **覆盖率**：Hub 行覆盖率 ≥ 85%。
+  - **通过标准**：U 和 I 全绿，并达到覆盖率门槛，M 通过。
 
 ### P4 SQLite 历史 + 翻页
 - **交付物**
@@ -107,6 +199,17 @@ flowchart LR
   2. 重启 Hub 后历史还在，在线列表清空（审定版设计：在线状态只存在内存里）。
   3. 40 条消息并发发送，不丢失也不乱序。
 - **衔接**：把 P3 的内存数组换成数据库表，广播路径不变。
+- **测试设计**
+  - **U（存储层，用内存库 `:memory:`）**
+    - 插入 120 条后调用 `recent(50)`，断言返回 id 71–120，按 id 升序排列。
+    - 调用 `before(71, 50)`，断言返回 id 21–70；再调用 `before(21, 50)`，断言返回 id 1–20。
+    - 空库时 `recent` 返回空数组。
+  - **U（WAL）**：对文件库断言 `PRAGMA journal_mode` 返回 `wal`。
+  - **I（加入时的历史）**：先发 120 条，新客户端 join 后断言 `joined.history` 正好是 50 条，而且是最新的 50 条。
+  - **I（持久化）**：写入若干条后结束 Hub 子进程再重启，新客户端仍能拿到这些历史；在线列表为空。
+  - **I（并发）**：40 个客户端同时各发 1 条，断言库里有 40 条，id 连续，并且每个客户端收到的顺序和 id 顺序一致。
+  - **覆盖率**：存储层和 Hub 行覆盖率 ≥ 85%。
+  - **通过标准**：U 和 I 全绿，并达到覆盖率门槛。
 
 ### P5 40 人上限 + 本地容量
 - **交付物**
@@ -118,6 +221,16 @@ flowchart LR
   2. 跑 `lk perf load-test --audio-publishers 3 --subscribers 37`（3 人说话、37 人只听），同时开 1–2 个真实 Electron 客户端在里面听。可以参照官方基准：16 核机器上 10 个发布者、3000 个订阅者，CPU 约 80%（[benchmark](https://docs.livekit.io/transport/self-hosting/benchmark/)）。
   3. 极限场景跑 `--audio-publishers 40 --subscribers 40`。通过标准（推断）：CPU 有余量，真实客户端听着不卡。
 - **局限**：压测工具和服务器在同一台机器上，CPU 数字只能算粗测；带宽（3 人说话约 5.3 Mbps，全员开麦约 70 Mbps）和 NAT 要上云后再核对。
+- **测试设计**
+  - **U（上限）**：上限值作为参数传入，测试里用 2 就能覆盖，不用真开 40 个。
+    - 第 3 次 join 返回 `room_full`。
+    - 释放 1 个后可以再 join。
+    - `room_full` 的连接不占用 ID。
+  - **I（40 个连接）**：40 个 ws 客户端加入，断言全部收到 `joined`；第 41 个收到 `room_full`。之后关闭 1 个，断言第 41 个重新加入成功。
+  - **I（SFU 参与者数）**：`lk perf load-test --audio-publishers 3 --subscribers 37` 运行期间，轮询 `lk room participants list`，断言参与者数达到 40。这只说明 40 个参与者能同时在房间里，**不代表**音质达标。
+  - **M**：验收 2 和 3 里真实客户端的听感，以及 CPU 观察。
+  - **覆盖率**：Hub 行覆盖率 ≥ 85%。
+  - **通过标准**：U 和 I 全绿，M 通过。
 
 ### P6 UI 收尾
 - **交付物**
@@ -129,6 +242,12 @@ flowchart LR
   1. 杀掉 Hub，2 秒内弹出提示并回到 ID 页。
   2. 重启 Hub 后能重新进入。
   3. 拔掉网线再插回，SDK 自动恢复语音。
+- **测试设计**
+  - **U（错误码映射）**：纯函数 `errorText(code)`，断言 `id_taken`、`room_full`、`invalid_id`、`too_long` 各自映射到对应文案，未知错误码映射到兜底文案。
+  - **U（页面切换状态）**：纯函数 `nextScreen(screen, event)`，断言 `chat` 页收到 `hub_closed` 后切到 `id` 页，并带上断开提示。
+  - **M**：验收 1–3，包括真实关闭进程、断网恢复和 SDK 重连。
+  - **覆盖率**：这两个纯函数要求行覆盖率 100%，因为逻辑很小，容易做到；不代表整个 UI 的覆盖率。
+  - **通过标准**：U 全绿，M 通过。
 
 ### P7 打包三个目标平台
 - **交付物**：用 electron-builder 出三个包：Windows x64 NSIS，macOS Intel dmg，macOS Apple Silicon dmg。平台范围按审定版 §4，已去掉 Windows ARM64。
@@ -142,6 +261,12 @@ flowchart LR
   3. Windows 包在另一台 Windows 上能安装、能启动，SmartScreen 提示时点「仍要运行」。
   4. 装好的客户端连到 P1–P5 的局域网环境，能互相听到，也能聊天。
 - **注意**：手上没有 Intel Mac 或 Windows 机器的话，对应平台标「未验证」。electron-builder 官方提醒不要指望一台机器打出所有平台的包（[多平台构建](https://www.electron.build/docs/features/multi-platform-build)），NSIS 能不能在 Mac 上出包要实测。
+- **测试设计**
+  - **I（产物检查，脚本）**：构建后检查产物文件是否存在、文件名里的架构是否正确。
+    - macOS 对 `.app` 执行 `codesign -dv`，断言输出里有 `Signature=adhoc`。
+    - 用 `plutil -p Info.plist`（或等价方式）断言包含 `NSMicrophoneUsageDescription`。
+  - **M**：验收 2–4，包括另一台机器上的 Gatekeeper 和 SmartScreen 行为、麦克风授权、真实通话。这些无法自动化，也不搭 CI。
+  - **通过标准**：产物检查通过，各平台 M 通过；没有对应机器的平台标「未验证」。
 
 ### P8 上云
 - **交付物**
@@ -161,23 +286,100 @@ flowchart LR
   6. 用一个临时测试页设置 `iceTransportPolicy: 'relay'`，单独验证 TURN 是否可用。这个页面不进仓库。
   7. 从笔记本跑 `lk perf load-test --audio-publishers 3 --subscribers 37`，确认服务器出站带宽接近 5.3 Mbps。全员开麦约 70 Mbps，这个要从另一台云机去压，先看清流量套餐再测。
   8. 把 P7 的安装包装到异地朋友的电脑上，实际通话一次。
+- **测试设计**
+  - **I（上云后的冒烟脚本，`node:test` 或 shell）**
+    - 对三个域名执行 HTTPS 请求，断言证书校验通过、状态码正常。
+    - 用 `wss://` 连生产 Hub：同一 ID 第二次加入，断言收到 `id_taken`。
+    - 用 `lk room join` 加生产令牌连接 `wss://livekit域名`，断言参与者列表里出现该 identity。
+  - **I（回归）**：本地全部 U 和 I 测试在部署前重跑一遍，要求全绿。
+  - **M**：验收 4、5、6、8，包括跨网络耳听、只开 443 时走 TURN/TLS 的路径、UDP 对比和朋友实测。这些只能上云后手工验证。
+  - **通过标准**：冒烟脚本全绿，M 全部通过，或者对未验证项明确标注。
 
-## 3. 依赖清单
+## 3. TDD 方法与测试选型
+
+### 3.1 测试先行流程
+每一步都按下面的顺序做：
+1. 从这一步的验收标准里挑出可以自动化的行为，写成测试。
+2. 运行测试，**确认它失败（红）**，而且失败原因是功能缺失，不是测试本身写错。
+3. 写最少的实现，直到测试通过（绿）。
+4. 在测试全绿的前提下重构，删掉多余代码。
+5. 把这一步的手工验收跑一遍，再进入下一步。
+
+适用范围：
+- Hub 逻辑、协议、存储、令牌、渲染进程纯函数，严格测试先行。
+- Electron 窗口、系统权限、打包和上云路径以手工验收为主，能写的检查脚本事后补上即可，不硬套红绿流程。
+
+### 3.2 框架选型
+| 选项 | 结论 | 依据 |
+|---|---|---|
+| **node:test**（Hub、纯函数、集成、交叉验证） | **采用** | 标准库，零新增依赖。测试运行器从 v20 起稳定；watch 模式（`--watch`）从 v26.14.0 起稳定；MockTimers 从 v23.1.0 起稳定；覆盖率 `--experimental-test-coverage` 仍是实验特性，但够用；`--test-coverage-lines=N` 可设门槛，低于门槛时退出码为 1；`--test-coverage-include` 可限定统计文件（已证实：[Node 测试文档](https://nodejs.org/api/test.html)、[CLI 文档](https://nodejs.org/api/cli.html)） |
+| Vitest / Jest | 不用 | 功能上 node:test 已经够用，引入它们只会多一个第三方依赖和配置 |
+| `mock.module` | 不用 | 仍是早期开发状态，而且需要 `--experimental-test-module-mocks`（已证实：Node 测试文档）。用参数传入依赖即可，不需要模块级打桩 |
+| **Playwright `_electron.launch`** | 不用 | 官方说明 Playwright 对 Electron 的支持是**实验性**的（已证实：[Playwright Electron](https://playwright.dev/docs/api/class-electron)）。它会新增依赖和浏览器下载，而要自动化的窗口行为很少，手工验收成本更低 |
+| `livekit-server-sdk` | 仅 devDependency | 只用来交叉验证 Hub 自己签的令牌（`TokenVerifier.verify`），产品代码不用它 |
+
+**Electron 各部分怎么测**
+- **主进程**：只把权限判断抽成纯函数，在 Node 里测。窗口创建、退出这类行为手工验证。
+- **渲染进程**：把不依赖 DOM 的逻辑写成纯函数，比如 ID 生成、错误文案、页面切换、静音状态。项目没有打包工具，这些函数放在一个普通 `.js` 文件里，页面用 `<script>` 引入，测试用 `require` 或 `import` 加载（具体写法按仓库的模块格式定，推断）。DOM 操作和 LiveKit SDK 调用不做单测。
+- **麦克风与无头环境**：
+  - Chromium 的 `--use-fake-ui-for-media-stream` 会跳过麦克风授权，`--use-fake-device-for-media-stream` 会用测试信号代替真实麦克风（已证实：[WebRTC 官方测试页](https://webrtc.github.io/webrtc-org/testing/)）。
+  - 这两个开关只在手工调试或以后自动化时使用，**不能**替代真实麦克风和真人耳听。
+  - 本方案不搭无头 CI，所以它们不是必需的。
+
+**LiveKit 怎么隔离**
+- **单元测试不碰 LiveKit。** 客户端的 LiveKit 调用集中在语音模块里，逻辑很少，直接放到集成测试和手工验收里验证。
+- 不为了打桩去建 `Room` 接口或封装层，因为只有一个调用点，违反防过度设计原则。如果以后确实需要隔离某个调用，用 `mock.fn` 替换传入的函数即可，不新建接口。
+- **集成测试真跑 `livekit-server --dev`**，用 `lk room participants list`（必要时加 `--json`）或 `lk perf load-test` 做断言。
+- **令牌**：先用 `livekit-server-sdk` 做离线交叉验证，再用 `lk room join` 确认 LiveKit 真的接受。
+
+### 3.3 npm scripts（本地运行）
+| 命令 | 作用 |
+|---|---|
+| `npm test` | `node --test`，跑全部单元测试和不依赖 LiveKit 的集成测试 |
+| `npm run test:watch` | `node --test --watch`，开发时使用 |
+| `npm run test:coverage` | `node --test --experimental-test-coverage --test-coverage-include="hub/**" --test-coverage-lines=85` |
+| `npm run test:livekit` | 需要先起 `livekit-server --dev`，跑依赖 LiveKit 的集成测试 |
+| `npm run test:smoke:cloud` | P8 上云后运行的冒烟脚本 |
+
+不搭 CI 平台，所有命令都在开发机上手工运行。
+
+### 3.4 覆盖率门槛
+| 范围 | 门槛 | 说明 |
+|---|---|---|
+| Hub 核心逻辑（ID、校验、令牌、消息、存储、上限） | 行覆盖率 ≥ 85% | 分支多、出错代价高，值得设门槛 |
+| 渲染进程纯函数 | 行覆盖率 ≥ 90% | 函数小，容易覆盖 |
+| Electron 主进程、DOM、SDK 调用 | 不设门槛 | 靠集成测试和手工验收 |
+| 一律 100% | 不采用 | 会逼着为防御性分支写没有价值的测试 |
+
+### 3.5 无法自动化、保留手工的项目
+- 真人耳听：互相能听到、静音生效、40 人压测时的音质。
+- 系统麦克风授权框，以及拒绝授权后的提示。
+- 「取消」按钮退出应用。
+- macOS 在另一台机器上的「仍要打开」，以及 Windows 的 SmartScreen。
+- 跨网络通话、只开 443 时走 TURN/TLS、UDP 对比。
+- 断网后 SDK 自动重连。
+
+## 4. 依赖清单
 | 依赖 | 理由 |
 |---|---|
 | `electron`、`electron-builder` | 审定版指定 |
 | `livekit-client` | 实现 LiveKit 的信令和媒体协议，标准库没有替代 |
-| `ws` | Node 标准库没有 WebSocket 服务端（推断） |
+| `ws` | Node 标准库没有 WebSocket 服务端（推断）；测试里也用它当客户端 |
 | `node:sqlite`、`node:crypto`、`node:test` | 都是标准库，不新增依赖 |
+| `livekit-server-sdk`（仅 devDependency） | 交叉验证 Hub 自己签的令牌，产品运行时不需要 |
+
 另外，`livekit-server` 和 `lk` 只是开发和部署时用的工具，不进入产品。
 
-## 4. 与仓库文档的冲突
-1. **macOS 签名（审定版 §6）**：审定版写的是「electron-builder ad-hoc signs by default」。但 2026-06-02 合并的 [PR #9822](https://github.com/electron-userland/electron-builder/pull/9822) 已经去掉了自动 ad-hoc 回退：没有证书时直接跳过签名。未签名的 arm64 应用从浏览器下载后会提示「已损坏」，在图形界面里无法绕过（[PR #9007](https://github.com/electron-userland/electron-builder/pull/9007)）。所以必须像 P7 那样显式配置 ad-hoc 签名。另外，electron-builder 文档说 ad-hoc 签名的应用「只能在构建它的那台机器上运行」，这和 Apple 的「仍要打开」流程看起来矛盾，以 P7 验收第 2 条的实测结果为准。
+## 5. 与仓库文档的冲突
+1. **macOS 签名（审定版 §6）**
+   - 审定版写的是「electron-builder ad-hoc signs by default」。但 2026-06-02 合并的 [PR #9822](https://github.com/electron-userland/electron-builder/pull/9822) 已经去掉了自动 ad-hoc 回退：没有证书时直接跳过签名。
+   - 未签名的 arm64 应用从浏览器下载后会提示「已损坏」，在图形界面里无法绕过（[PR #9007](https://github.com/electron-userland/electron-builder/pull/9007)）。所以必须像 P7 那样显式配置 ad-hoc 签名。
+   - 另外，electron-builder 文档说 ad-hoc 签名的应用「只能在构建它的那台机器上运行」，这和 Apple 的「仍要打开」流程看起来矛盾，以 P7 验收第 2 条的实测结果为准。
 2. **旧报告 `docs/research/architecture-researcher-report.md`**：里面还写着 coturn、PostgreSQL、断线后保留 ID 30–60 秒、说话指示、Redis、「先通文字再接语音」。这些都和审定版冲突，这份报告应视为已被取代。本方案的顺序是语音先行。
 3. **Windows ARM64**：审定版 §4 已经去掉这个平台，本方案只做 x64。推断 ARM64 的 Windows 机器可以通过 x64 仿真运行。
 4. **额外 UDP 端口**：审定版里这是一个待决项，已放进 P8 验收第 5 条，不算冲突。
 
-## 5. 未做清单（供用户否决）
+## 6. 未做清单（供用户否决）
 | 考虑过但没做 | 原因 |
 |---|---|
 | 纯 WebRTC P2P 冒烟测试 | 要临时搭信令，最终架构里没有，划不来。如果一定要做，就在同一个页面里放两个 RTCPeerConnection 做回环，约 30 行，测完即删 |
@@ -192,7 +394,15 @@ flowchart LR
 | CI/CD、自动更新、Apple 公证、Windows 代码签名 | 审定版 §6：发给朋友用不强制要求 |
 | E2EE | 审定版没采纳 |
 | 监控 | 当前规模不需要 |
+| **TDD：Vitest 或 Jest** | node:test 已满足需求，属于多余的第三方依赖 |
+| **TDD：Playwright Electron 自动化** | 官方标注为实验性，要新增依赖；窗口行为少，手工验收更省事 |
+| **TDD：为 LiveKit 建 Room 接口或封装层** | 只有一个调用点，违反防过度设计原则 |
+| **TDD：`mock.module` 模块级打桩** | 仍是早期开发状态；用参数注入即可 |
+| **TDD：覆盖率一律 100%** | 会催生没有价值的测试；按范围分别设 85% 和 90% |
+| **TDD：CI 上自动跑测试、覆盖率上报** | 审定版已排除 CI/CD，本地用 npm scripts 运行 |
+| **TDD：变异测试、快照测试、性能基准测试** | 当前规模不需要 |
 
 ### 待用户决定
 1. SQLite 用哪个库：`node:sqlite`（标准库，但在 Node 24 上还是实验特性），还是 `better-sqlite3`（稳定，但要原生编译）。默认建议用前者。
 2. Windows NSIS 安装包在哪里构建：找一台 Windows 机器、用 CI，还是在 Mac 上试（需要实测）。
+3. 是否接受 `livekit-server-sdk` 作为 devDependency 来交叉验证令牌。如果不接受，就只用 `lk room join` 验证 LiveKit 是否接受令牌。
