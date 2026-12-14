@@ -319,11 +319,11 @@ flowchart LR
 ### 3.2 框架选型
 | 选项 | 结论 | 依据 |
 |---|---|---|
-| **node:test**（Hub、纯函数、集成、交叉验证） | **采用** | 标准库，零新增依赖。测试运行器从 v20 起稳定；watch 模式（`--watch`）从 v26.14.0 起稳定；MockTimers 从 v23.1.0 起稳定；覆盖率 `--experimental-test-coverage` 仍是实验特性，但够用；`--test-coverage-lines=N` 可设门槛，低于门槛时退出码为 1；`--test-coverage-include` 可限定统计文件（已证实：[Node 测试文档](https://nodejs.org/api/test.html)、[CLI 文档](https://nodejs.org/api/cli.html)） |
+| **cargo test**（Hub 的单元和集成测试） | **采用** | Rust 自带，零新增依赖。Hub 集成测试在测试进程内把 Hub 起在 `127.0.0.1:0`，用 `tokio-tungstenite` 客户端连接。心跳等计时测试用 `tokio::time::pause`。覆盖率用 `cargo-llvm-cov` 统计，它是开发工具，不是依赖 |
+| **node:test**（客户端纯函数、集成） | **采用** | 标准库，零新增依赖。测试运行器从 v20 起稳定；watch 模式（`--watch`）从 v26.14.0 起稳定；MockTimers 从 v23.1.0 起稳定；覆盖率 `--experimental-test-coverage` 仍是实验特性，但够用；`--test-coverage-lines=N` 可设门槛，低于门槛时退出码为 1；`--test-coverage-include` 可限定统计文件（已证实：[Node 测试文档](https://nodejs.org/api/test.html)、[CLI 文档](https://nodejs.org/api/cli.html)） |
 | Vitest / Jest | 不用 | 功能上 node:test 已经够用，引入它们只会多一个第三方依赖和配置 |
 | `mock.module` | 不用 | 仍是早期开发状态，而且需要 `--experimental-test-module-mocks`（已证实：Node 测试文档）。用参数传入依赖即可，不需要模块级打桩 |
 | **Playwright `_electron.launch`** | 不用 | 官方说明 Playwright 对 Electron 的支持是**实验性**的（已证实：[Playwright Electron](https://playwright.dev/docs/api/class-electron)）。它会新增依赖和浏览器下载，而要自动化的窗口行为很少，手工验收成本更低 |
-| `livekit-server-sdk` | 仅 devDependency | 只用来交叉验证 Hub 自己签的令牌（`TokenVerifier.verify`），产品代码不用它 |
 
 **Electron 各部分怎么测**
 - **主进程**：只把权限判断抽成纯函数，在 Node 里测。窗口创建、退出这类行为手工验证。
@@ -337,14 +337,16 @@ flowchart LR
 - **单元测试不碰 LiveKit。** 客户端的 LiveKit 调用集中在语音模块里，逻辑很少，直接放到集成测试和手工验收里验证。
 - 不为了打桩去建 `Room` 接口或封装层，因为只有一个调用点，违反防过度设计原则。如果以后确实需要隔离某个调用，用 `mock.fn` 替换传入的函数即可，不新建接口。
 - **集成测试真跑 `livekit-server --dev`**，用 `lk room participants list`（必要时加 `--json`）或 `lk perf load-test` 做断言。
-- **令牌**：先用 `livekit-server-sdk` 做离线交叉验证，再用 `lk room join` 确认 LiveKit 真的接受。
+- **令牌**：Hub 用 `livekit-api` 的 `AccessToken` 签发，单元测试解码 payload 并重算 HMAC；再用 `lk room join` 确认 LiveKit 真的接受。
 
-### 3.3 npm scripts（本地运行）
+### 3.3 本地测试命令
 | 命令 | 作用 |
 |---|---|
-| `npm test` | `node --test`，跑全部单元测试和不依赖 LiveKit 的集成测试 |
-| `npm run test:watch` | `node --test --watch`，开发时使用 |
-| `npm run test:coverage` | `node --test --experimental-test-coverage --test-coverage-include="hub/**" --test-coverage-lines=85` |
+| `cargo test` | Hub：跑 Hub 的全部单元测试和不依赖 LiveKit 的集成测试 |
+| `cargo llvm-cov --fail-under-lines 85` | Hub：统计行覆盖率，低于 85% 时失败（推断：参数名以 `cargo-llvm-cov` 实际版本为准） |
+| `npm test` | 客户端：`node --test`，跑渲染进程纯函数测试 |
+| `npm run test:watch` | 客户端：`node --test --watch`，开发时使用 |
+| `npm run test:coverage` | 客户端：`node --test --experimental-test-coverage --test-coverage-lines=90`，统计渲染进程纯函数 |
 | `npm run test:livekit` | 需要先起 `livekit-server --dev`，跑依赖 LiveKit 的集成测试 |
 | `npm run test:smoke:cloud` | P8 上云后运行的冒烟脚本 |
 
@@ -353,8 +355,8 @@ flowchart LR
 ### 3.4 覆盖率门槛
 | 范围 | 门槛 | 说明 |
 |---|---|---|
-| Hub 核心逻辑（ID、校验、令牌、消息、存储、上限） | 行覆盖率 ≥ 85% | 分支多、出错代价高，值得设门槛 |
-| 渲染进程纯函数 | 行覆盖率 ≥ 90% | 函数小，容易覆盖 |
+| Hub 核心逻辑（ID、校验、令牌、消息、存储、上限），用 `cargo test` + `cargo-llvm-cov` | 行覆盖率 ≥ 85% | 分支多、出错代价高，值得设门槛 |
+| 渲染进程纯函数，用 `node:test` | 行覆盖率 ≥ 90% | 函数小，容易覆盖 |
 | Electron 主进程、DOM、SDK 调用 | 不设门槛 | 靠集成测试和手工验收 |
 | 一律 100% | 不采用 | 会逼着为防御性分支写没有价值的测试 |
 
@@ -371,12 +373,16 @@ flowchart LR
 |---|---|
 | `electron`、`electron-builder` | 审定版指定 |
 | `livekit-client` | 实现 LiveKit 的信令和媒体协议，标准库没有替代 |
-| `ws` | Node 标准库没有 WebSocket 服务端（推断）；测试里也用它当客户端 |
-| `better-sqlite3` | 用户已决定：稳定、成熟，在服务器端原生编译可以接受；Node 标准库的 `node:sqlite` 在 Node 24 上还是实验特性 |
-| `node:crypto`、`node:test` | 都是标准库，不新增依赖 |
-| `livekit-server-sdk`（仅 devDependency） | 交叉验证 Hub 自己签的令牌，产品运行时不需要 |
+| `tokio`（Hub） | 异步运行时。Rust 标准库没有异步运行时，`tokio-tungstenite` 也依赖它 |
+| `tokio-tungstenite`（Hub） | WebSocket 服务端和测试客户端。Rust 标准库没有 WebSocket |
+| `rusqlite`，开 `bundled` 特性（Hub） | 读写 SQLite 历史。Rust 标准库没有 SQLite；`bundled` 自带 SQLite 源码，会编译 C 代码，构建机需要 C 编译器 |
+| `serde_json`（Hub，需要时加 `serde` 的 derive） | 解析和生成 JSON 协议消息。Rust 标准库没有 JSON |
+| `livekit-api`，只开令牌功能（Hub） | 用官方库签 LiveKit 的 HS256 令牌，不自己拼 JWT |
+| `node:test`（客户端） | 标准库，不新增依赖 |
 
-另外，`livekit-server` 和 `lk` 只是开发和部署时用的工具，不进入产品。
+Hub 不用 axum 等 Web 框架，不用 ORM，也不用连接池。
+
+另外，`livekit-server`、`lk` 和 `cargo-llvm-cov` 只是开发和部署、测试时用的工具，不进入产品。
 
 ## 5. 与仓库文档的冲突
 1. **macOS 签名（审定版 §6）**
@@ -417,10 +423,10 @@ flowchart LR
 | **TDD：为 LiveKit 建 Room 接口或封装层** | 只有一个调用点，违反防过度设计原则 |
 | **TDD：`mock.module` 模块级打桩** | 仍是早期开发状态；用参数注入即可 |
 | **TDD：覆盖率一律 100%** | 会催生没有价值的测试；按范围分别设 85% 和 90% |
-| **TDD：CI 上自动跑测试、覆盖率上报** | 审定版已排除 CI/CD，本地用 npm scripts 运行 |
+| **TDD：CI 上自动跑测试、覆盖率上报** | 审定版已排除 CI/CD，本地用 `cargo test` 和 npm scripts 运行 |
 | **TDD：变异测试、快照测试、性能基准测试** | 当前规模不需要 |
 
 ### 待用户决定
-1. ~~SQLite 用哪个库~~ 已决定：用 `better-sqlite3`。理由是稳定、成熟，在服务器端原生编译可以接受；不用 `node:sqlite`。
+1. ~~SQLite 用哪个库~~ 已被取代：Hub 定为 Rust，SQLite 改用 `rusqlite`（`bundled` 特性）。原先决定的 `better-sqlite3` 不再使用。
 2. ~~Windows NSIS 安装包在哪里构建~~ 已决定：在用户自己的 Windows 机器上本地构建，不用 CI，也不在 Mac 上试。
-3. ~~是否接受 `livekit-server-sdk` 作为 devDependency~~ 已决定：接受，只作为 devDependency，用来离线交叉验证 Hub 签的 HS256 令牌，产品运行时不用它。
+3. ~~是否接受 `livekit-server-sdk` 作为 devDependency~~ 已被取代：Hub 定为 Rust，用官方 `livekit-api` 签令牌，离线交叉验证去掉；真正的验收仍是 P8 用 `lk room join` 确认 LiveKit 接受令牌。
