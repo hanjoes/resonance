@@ -16,7 +16,7 @@
 3. **「只开 443、走 TURN/TLS」这条路径本地无法真实复现，列为上云后的验证项。** `--dev` 默认不开 TURN（已证实）。
    - 40 人上限中，Hub 那部分可以在本地完整验证。
    - SFU 部分用 `lk perf load-test` 在本地粗测；带宽和 NAT 只能上云再验。
-4. **Hub 用 Rust 写（用户已决定），客户端和 UI 不变。** Hub 测试用 `cargo test`，客户端测试只用 Node 标准库 `node:test`，不引入 Vitest、Jest，也不引入 Playwright。
+4. **Hub 用 Rust 写，客户端和 UI 用 TypeScript 写（都是用户已决定），只用 tsc 编译，不用打包工具。** Hub 测试用 `cargo test`，客户端测试只用 Node 标准库 `node:test`，不引入 Vitest、Jest，也不引入 Playwright。
    - Hub 的逻辑和协议用 `cargo test`，渲染进程里的纯函数用 `node:test` 自动化。
    - Electron 窗口层面的行为，比如系统权限框、「取消」退出、macOS「仍要打开」，保留手工验收。
    - 每一步都按「红 → 绿 → 重构」推进。
@@ -35,7 +35,7 @@
 | 生成令牌：`lk token create --api-key devkey --api-secret secret --join --room test_room --identity test_user --valid-for 24h` | [CLI 文档](https://docs.livekit.io/reference/developer-tools/livekit-cli) |
 | `lk perf load-test --audio-publishers N --subscribers M` 会让 N 个模拟发言人循环播放预录音频；`lk room join --publish-demo` 发的是视频，对本项目没用 | livekit-cli |
 | 当前版本：server v1.14.0（2026-12-10 UTC），lk v3.0.1（2026-12-11 UTC），livekit-client 2.26.3 | GitHub/npm，2026-12-14 查询 |
-| `livekit-client` 自带 UMD 单文件 `dist/livekit-client.umd.js`（已证实）。据此推断：页面里用 `<script>` 直接引入即可，不需要打包工具 | 已核对 npm 包 |
+| `livekit-client` 自带 UMD 单文件 `dist/livekit-client.umd.js`（已证实）。据此推断：页面里用 `<script>` 直接引入即可，不需要打包工具。类型从同一个 npm 包取，只写一行声明：`declare const LivekitClient: typeof import('livekit-client')`。全局变量名 `LivekitClient` 是推断，P1 核对 | 已核对 npm 包 |
 | `Room.connect` 的 `rtcConfig` 可以设置 `iceTransportPolicy: 'relay'` | [RoomConnectOptions](https://docs.livekit.io/client-sdk-js/interfaces/RoomConnectOptions.html) |
 | Electron 的 `autoplayPolicy` 默认是 `no-user-gesture-required`，远端音频不用用户点一下就能播放 | [webPreferences](https://www.electronjs.org/docs/latest/api/structures/web-preferences) |
 | macOS 请求麦克风权限，Info.plist 里必须写 `NSMicrophoneUsageDescription` | [systemPreferences](https://www.electronjs.org/docs/latest/api/system-preferences) |
@@ -79,6 +79,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
   - 主进程的权限处理只放行麦克风（依据 [Electron 安全清单](https://www.electronjs.org/docs/latest/tutorial/security)第 5 条）。
   - Mac 的 Info.plist 写好麦克风用途说明。
   - 开发机装好 Rust 工具链（`rustup`，stable）和 C 编译器。Hub 从 P2 开始用 Rust 写；`rusqlite` 的 `bundled` 特性会编译 SQLite 的 C 代码，所以需要 C 编译器。
+  - 开发机需要 Node ≥ 22.18（推荐 24 LTS ≥ 24.12），这样 `node:test` 能直接运行 `.ts`。另外加上 `tsconfig.json` 和 `npm run build`（即 `tsc`）。
 - **验收**
   1. 首次运行弹出系统麦克风授权。
   2. 说话时电平条跳动。
@@ -96,7 +97,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 - **交付物**
   - 两个输入框（LiveKit 地址、令牌）和「加入」「静音」两个按钮。
   - 加入后发布麦克风，远端音轨绑定到 `<audio>` 播放。
-  - 令牌用 `lk token create` 手工生成，SDK 用 `<script>` 引入 UMD 文件。
+  - 令牌用 `lk token create` 手工生成，SDK 用 `<script>` 引入 UMD 文件，类型来自上面那一行声明。
 - **验收**
   1. 同一台机器开两个实例（各用不同的 `--user-data-dir`），用两个 identity 的令牌加入，**能互相听到**。测试时戴耳机，或者让其中一个静音。
   2. 跑 `lk perf load-test --room <房间> --audio-publishers 1 --url ws://localhost:7880 --api-key devkey --api-secret secret`，在 Electron 里能听到预录音频。
@@ -125,7 +126,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
     - Hub 发：`joined{token, users, history}`、`user_joined{id}`、`user_left{id}`、`chat{id, sender_id, text, created_at}`、`history{messages}`、`error{code}`。
     - `error.code` 取值：`invalid_id`、`id_taken`、`too_long`、`invalid`、`room_full`。
     - P2 只实现 `join`、`joined{token}`、`error`；`chat`、`user_joined`、`user_left` 和 `joined.users` 在 P3 实现，`history` 和 `joined.history` 在 P4 实现。
-  - **协议同步**：仓库里放一个 `protocol-fixtures/` 目录，每种消息一个 JSON 样例。Hub 的 Rust 测试用 `serde_json` 解析并往返这些样例，客户端的 `node:test` 也解析并往返同样的样例，两边对不上时测试就会失败。协议变更时先改样例。不用代码生成工具。
+  - **协议同步**：仓库里放一个 `protocol-fixtures/` 目录，每种消息一个 JSON 样例。Hub 的 Rust 测试用 `serde_json` 解析并往返这些样例，客户端的 `node:test` 也解析并往返同样的样例，两边对不上时测试就会失败。协议变更时先改样例。不用代码生成工具。客户端为每种消息手写一个 TS 类型；往返测试仍以样例为准，类型不替代测试。
 - **验收**
   1. 同一个 ID 第二次登录收到 `id_taken`，页面停在 ID 页并给出提示。
   2. 点「生成」20 次，得到 20 个互不相同、格式合法的 ID。
@@ -264,7 +265,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
   - **通过标准**：U 全绿，M 通过。
 
 ### P7 打包三个目标平台
-- **交付物**：用 electron-builder 出三个包：Windows x64 NSIS，macOS Intel dmg，macOS Apple Silicon dmg。平台范围按审定版 §4，已去掉 Windows ARM64。
+- **交付物**：用 electron-builder 出三个包：Windows x64 NSIS，macOS Intel dmg，macOS Apple Silicon dmg。平台范围按审定版 §4，已去掉 Windows ARM64。打包前先运行 `npm run build`，electron-builder 打包编译后的产物。
 - **macOS 签名**（见冲突 1）
   - 需要显式设置 ad-hoc 签名：v26 写 `mac.identity: "-"`，v27 写 `mac.sign.identity: "-"`。
   - 同时设 `hardenedRuntime: false`。官方提醒，ad-hoc 签名配合 hardened runtime 可能导致应用起不来（[electron-builder 文档](https://www.electron.build/docs/features/code-signing/code-signing-mac)）。
@@ -330,14 +331,15 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 | 选项 | 结论 | 依据 |
 |---|---|---|
 | **cargo test**（Hub 的单元和集成测试） | **采用** | Rust 自带，零新增依赖。Hub 集成测试在测试进程内把 Hub 起在 `127.0.0.1:0`，用 `tokio-tungstenite` 客户端连接。心跳等计时测试用 `tokio::time::pause`。覆盖率用 `cargo-llvm-cov` 统计，它是开发工具，不是依赖 |
-| **node:test**（客户端纯函数、集成） | **采用** | 标准库，零新增依赖。测试运行器从 v20 起稳定；watch 模式（`--watch`）从 v26.14.0 起稳定；MockTimers 从 v23.1.0 起稳定；覆盖率 `--experimental-test-coverage` 仍是实验特性，但够用；`--test-coverage-lines=N` 可设门槛，低于门槛时退出码为 1；`--test-coverage-include` 可限定统计文件（已证实：[Node 测试文档](https://nodejs.org/api/test.html)、[CLI 文档](https://nodejs.org/api/cli.html)） |
+| **node:test**（客户端纯函数、集成） | **采用** | 标准库，零新增依赖。测试运行器从 v20 起稳定；watch 模式（`--watch`）从 v26.14.0 起稳定；MockTimers 从 v23.1.0 起稳定；覆盖率 `--experimental-test-coverage` 仍是实验特性，但够用；`--test-coverage-lines=N` 可设门槛，低于门槛时退出码为 1；`--test-coverage-include` 可限定统计文件（已证实：[Node 测试文档](https://nodejs.org/api/test.html)、[CLI 文档](https://nodejs.org/api/cli.html)）。Node 自带的类型擦除可以直接运行 `.ts`：从 v23.6.0/v22.18.0 起默认开启，从 v25.2.0/v24.12.0 起稳定（已证实：[Node TypeScript 文档](https://nodejs.org/api/typescript.html)）。限制：只支持可擦除语法，不能用 enum、参数属性、含运行时代码的 namespace；类型导入必须写 `import type`；导入必须带 `.ts` 扩展名。`tsconfig.json` 打开 `erasableSyntaxOnly`、`verbatimModuleSyntax` 和 `rewriteRelativeImportExtensions`。类型检查单独用 `tsc --noEmit`。类型会被替换成空白，所以覆盖率行号不受影响（推断，P0 验证） |
 | Vitest / Jest | 不用 | 功能上 node:test 已经够用，引入它们只会多一个第三方依赖和配置 |
 | `mock.module` | 不用 | 仍是早期开发状态，而且需要 `--experimental-test-module-mocks`（已证实：Node 测试文档）。用参数传入依赖即可，不需要模块级打桩 |
 | **Playwright `_electron.launch`** | 不用 | 官方说明 Playwright 对 Electron 的支持是**实验性**的（已证实：[Playwright Electron](https://playwright.dev/docs/api/class-electron)）。它会新增依赖和浏览器下载，而要自动化的窗口行为很少，手工验收成本更低 |
 
 **Electron 各部分怎么测**
 - **主进程**：只把权限判断抽成纯函数，在 Node 里测。窗口创建、退出这类行为手工验证。
-- **渲染进程**：把不依赖 DOM 的逻辑写成纯函数，比如 ID 生成、错误文案、页面切换、静音状态。项目没有打包工具，这些函数放在一个普通 `.js` 文件里，页面用 `<script>` 引入，测试用 `require` 或 `import` 加载（具体写法按仓库的模块格式定，推断）。DOM 操作和 LiveKit SDK 调用不做单测。
+- **渲染进程**：把不依赖 DOM 的逻辑写成纯函数，比如 ID 生成、错误文案、页面切换、静音状态。这些纯函数写在 `.ts` 文件里，经 tsc 编译后，页面用 `<script type="module">` 引入，测试直接 import 源 `.ts`。DOM 操作和 LiveKit SDK 调用不做单测。
+- **主进程和 preload 的编译**：主进程、preload 和渲染进程都由 tsc 编译到同一个构建输出目录。沙箱里的 preload 不能用 ES 模块，所以保持单文件、不写 import；具体模块格式在 P0 决定（推断）。
 - **麦克风与无头环境**：
   - Chromium 的 `--use-fake-ui-for-media-stream` 会跳过麦克风授权，`--use-fake-device-for-media-stream` 会用测试信号代替真实麦克风（已证实：[WebRTC 官方测试页](https://webrtc.github.io/webrtc-org/testing/)）。
   - 这两个开关只在手工调试或以后自动化时使用，**不能**替代真实麦克风和真人耳听。
@@ -359,6 +361,8 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 | `npm run test:coverage` | 客户端：`node --test --experimental-test-coverage --test-coverage-lines=90`，统计渲染进程纯函数 |
 | `npm run test:livekit` | 需要先起 `livekit-server --dev`，跑依赖 LiveKit 的集成测试 |
 | `npm run test:smoke:cloud` | P8 上云后运行的冒烟脚本 |
+| `npm run typecheck` | 客户端：`tsc --noEmit`，只做类型检查 |
+| `npm run build` | 客户端：`tsc`，把 `.ts` 编译成 `.js` |
 
 不搭 CI 平台，所有命令都在开发机上手工运行。
 
@@ -389,6 +393,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 | `serde_json`（Hub，需要时加 `serde` 的 derive） | 解析和生成 JSON 协议消息。Rust 标准库没有 JSON |
 | `livekit-api`，只开令牌功能（Hub） | 用官方库签 LiveKit 的 HS256 令牌，不自己拼 JWT |
 | `node:test`（客户端） | 标准库，不新增依赖 |
+| `typescript`（客户端，开发依赖） | 用户要求客户端用 TypeScript，只有 tsc 能做类型检查和编译 |
 
 Hub 不用 axum 等 Web 框架，不用 ORM，也不用连接池。
 
@@ -423,7 +428,8 @@ Hub 不用 axum 等 Web 框架，不用 ORM，也不用连接池。
 | ID 保留、密码认证 | 审定版的设计是加入时检查 ID 是否被占用 |
 | 限流 | 熟人圈子使用；只保留单条消息长度上限 |
 | 多房间、多节点、Redis | 审定版是单房间、单节点 |
-| TypeScript、前端框架、打包工具、ORM、日志库、配置库 | 页面简单，原生 JS 加 UMD 就够 |
+| 前端框架、打包工具、ORM、日志库、配置库 | 页面简单；TS 只用 tsc 编译，SDK 继续用 UMD |
+| tsx、ts-node、从 protocol-fixtures 生成类型、typescript-eslint | Node 自带类型擦除已够跑测试，手写类型就够，属于多余依赖 |
 | 用 Docker 部署（Hub、LiveKit、Caddy 都不用） | 用户已决定全部用 systemd；单机三个进程，systemd 就够 |
 | CI/CD、自动更新、Apple 公证、Windows 代码签名 | 审定版 §6：发给朋友用不强制要求 |
 | E2EE | 审定版没采纳 |
