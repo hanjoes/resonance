@@ -64,6 +64,15 @@ flowchart LR
 - 每步的测试按「先写测试（红）→ 实现（绿）→ 重构」推进，流程见第 3 节。
 - **U** 表示单元测试，**I** 表示集成测试，**M** 表示手工验收。
 
+### Rust 重写范围（按阶段）
+Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有代码，所以各阶段直接用 Rust 实现，不涉及迁移。
+- **P2**：`tokio-tungstenite` WebSocket 服务端、内存 ID 表、`join` / `joined{token}` / `error`，令牌用 `livekit-api` 签发。
+- **P3**：在线列表、聊天广播、用 `tokio::time` 做 30 秒心跳。
+- **P4**：用 `rusqlite`（`bundled`）存历史和翻页，开启 WAL，先写库再广播。
+- **P5**：40 人上限，超出返回 `room_full`；用 Rust 测试做本地的 40 连接容量测试。
+- **P0、P1、P6、P7** 只涉及客户端，不受影响；P0 只多装 Rust 工具链和 C 编译器。
+- **P8**：部署见 P8 的 Hub systemd 段。
+
 ### P0 Electron 壳 + 麦克风自检
 - **交付物**
   - 一个窗口，显示「麦克风 OK：设备名」和电平条。
@@ -280,7 +289,8 @@ flowchart LR
   - Caddy 在 443 上按域名分流。TURN/TLS 依赖 Caddy 的 layer4 插件（推断，依据 [Caddy 社区帖](https://caddy.community/t/how-to-combine-layer4-module-with-tls-and-http-modules/16586)），标准版 Caddy 不带这个插件，带插件的二进制二选一：用 `xcaddy build --with github.com/mholt/caddy-l4` 自己构建，或者在 [Caddy 下载页](https://caddyserver.com/download) 勾选 layer4 模块后下载。
   - LiveKit 直接用官方发布的 `livekit-server` 二进制。官方 VM 部署生成器（[VM 部署](https://docs.livekit.io/transport/self-hosting/vm/)）只拿它产出的 `caddy.yaml` 和 LiveKit 配置内容做参考，它产出的 `docker-compose.yaml` 不用。
   - LiveKit 用正式密钥（**不能用 devkey**），并配置 `use_external_ip` 和 TURN `external_tls`（已证实：[config-sample](https://github.com/livekit/livekit/blob/master/config-sample.yaml)、[部署文档](https://docs.livekit.io/transport/self-hosting/deployment/)）。
-  - Hub 用 systemd 运行，只监听 127.0.0.1，由 Caddy 反代；密钥放在环境文件里。
+  - Hub 是一个 Rust 发布二进制：用 `cargo build --release` 构建，产物是 `target/release/` 下的一个文件。在服务器上构建，或者在另一台 Linux 机器上构建后拷过去；`rusqlite` 的 `bundled` 特性要编译 C 代码，交叉编译需要对应的 C 交叉工具链，不能当成简单的事（推断）。运行 Hub 时服务器上不用装 Node；如果在别处构建，服务器上也不用装 Rust。
+  - 把二进制拷到服务器，Hub 的 systemd unit 里 `ExecStart` 指向它。Hub 只监听 127.0.0.1，由 Caddy 反代；密钥放在 `EnvironmentFile` 指定的环境文件里。
   - 客户端构建时把服务地址换成生产环境的 `wss://`。
 - **验收**
   1. 三个域名的证书都有效，`curl -I` 能正常返回。
