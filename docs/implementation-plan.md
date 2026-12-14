@@ -1,7 +1,7 @@
 # Resonance 分阶段集成与实现方案（含 TDD 增补）
 
 **资料来源与核对**
-- 审定版 Page 用 WebFetch 打开时返回 403，所以以仓库 `hanjoes/resonance` 中 PR #1 分支 `docs/architecture-report` 上的 `docs/architecture-report.md` 为准。这份文件自述是该 Page 的 Markdown 转换版。PR #1 目前仍是 OPEN，`main` 上还没有 `docs/`。
+- 审定版 Page 用 WebFetch 打开时返回 403，所以以仓库 `hanjoes/resonance` 中的 `docs/architecture-report.md` 为准。这份文件自述是该 Page 的 Markdown 转换版。PR #1（`docs/architecture-report`）已合并进 `main`，这份文件和 `docs/research/` 下的旧报告现在都在 `main` 上。
 - **截断核对**：本次增补前，我把现稿 `implementation-plan.md` 和仓库 `docs/implementation-plan` 分支（PR #2）逐字节比对过，两者一致，共 198 行、17676 字节，文件以「待用户决定」第 2 条结尾。P8 后半、依赖清单、冲突清单、未做清单和待决事项都在，**现稿本身没有截断**。被截掉约 2600 字的是转发消息，不是文件。本增补稿完整保留了原有内容。
 - 我没有改仓库，也没有推送任何东西。
 
@@ -110,6 +110,11 @@ flowchart LR
   - **令牌**：用 `node:crypto` 自己签 HS256，不引 SDK。令牌格式见[官方文档](https://docs.livekit.io/frontends/authentication/tokens/)，推断十几行代码就够。验收第 4 条会检验 LiveKit 认不认。
   - **ID 页**：一个输入框，加「生成」「确认」「取消」三个按钮。「生成」产生 `urn:uuid:` + `crypto.randomUUID()`，生成后仍可编辑。
   - **校验**：去掉首尾空白，不能为空，最长 128 个字符。
+  - **协议**（这里一次定全，后面各步按需实现）：消息都是 JSON，用 `type` 字段区分。
+    - 客户端发：`join{id}`、`chat{text}`、`history{before_id}`。
+    - Hub 发：`joined{token, users, history}`、`user_joined{id}`、`user_left{id}`、`chat{id, sender_id, text, created_at}`、`history{messages}`、`error{code}`。
+    - `error.code` 取值：`invalid_id`、`id_taken`、`too_long`、`invalid`、`room_full`。
+    - P2 只实现 `join`、`joined{token}`、`error`；`chat`、`user_joined`、`user_left` 和 `joined.users` 在 P3 实现，`history` 和 `joined.history` 在 P4 实现。
 - **验收**
   1. 同一个 ID 第二次登录收到 `id_taken`，页面停在 ID 页并给出提示。
   2. 点「生成」20 次，得到 20 个互不相同、格式合法的 ID。
@@ -376,6 +381,16 @@ flowchart LR
    - 未签名的 arm64 应用从浏览器下载后会提示「已损坏」，在图形界面里无法绕过（[PR #9007](https://github.com/electron-userland/electron-builder/pull/9007)）。所以必须像 P7 那样显式配置 ad-hoc 签名。
    - 另外，electron-builder 文档说 ad-hoc 签名的应用「只能在构建它的那台机器上运行」，这和 Apple 的「仍要打开」流程看起来矛盾，以 P7 验收第 2 条的实测结果为准。
 2. **旧报告 `docs/research/architecture-researcher-report.md`**：里面还写着 coturn、PostgreSQL、断线后保留 ID 30–60 秒、说话指示、Redis、「先通文字再接语音」。这些都和审定版冲突，这份报告应视为已被取代。本方案的顺序是语音先行。
+   - 旧报告的「MVP 落地步骤」5 步已按下表并入 P0–P8，作废的部分没有带回：
+
+   | 旧报告步骤 | 并入位置 | 不采纳的部分 |
+   |---|---|---|
+   | 1 定协议 | P2「协议」一次定全消息格式；ID 规则就是 P2 的校验 | 无 |
+   | 2 先通文字 | P3 聊天页和文字广播；P4 SQLite 历史，后加入的人能一直翻到最早一条 | 「先文字后语音」的顺序，本方案语音先行 |
+   | 3 接语音 | P1 客户端发布和订阅音频；P2 由 Hub 签发令牌 | 用 Docker 部署 LiveKit，本地改用 `livekit-server --dev` |
+   | 4 补完善 | 静音见 P1 和 P6；心跳见 P3；SDK 重连见 P6；TLS 下跨网络通话见 P8 验收 4–5 | coturn（由 LiveKit 内置 TURN 承担）、说话指示和 Hub 自动重连（见未做清单） |
+   | 5 压测扩容 | P5 本地容量；P8 验收 7 | 多节点、Redis |
+
 3. **Windows ARM64**：审定版 §4 已经去掉这个平台，本方案只做 x64。推断 ARM64 的 Windows 机器可以通过 x64 仿真运行。
 4. **额外 UDP 端口**：审定版里这是一个待决项，已放进 P8 验收第 5 条，不算冲突。
 
