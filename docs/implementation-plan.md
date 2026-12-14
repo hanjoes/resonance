@@ -265,7 +265,7 @@ flowchart LR
   2. 在另一台干净的 Mac 上，用浏览器下载或 AirDrop 拿到 arm64 包，走「隐私与安全性 → 仍要打开」（[Apple 步骤](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac)），应用能启动并弹出麦克风授权。
   3. Windows 包在另一台 Windows 上能安装、能启动，SmartScreen 提示时点「仍要运行」。
   4. 装好的客户端连到 P1–P5 的局域网环境，能互相听到，也能聊天。
-- **注意**：手上没有 Intel Mac 或 Windows 机器的话，对应平台标「未验证」。electron-builder 官方提醒不要指望一台机器打出所有平台的包（[多平台构建](https://www.electron.build/docs/features/multi-platform-build)），NSIS 能不能在 Mac 上出包要实测。
+- **注意**：手上没有 Intel Mac 的话，对应平台标「未验证」。electron-builder 官方提醒不要指望一台机器打出所有平台的包（[多平台构建](https://www.electron.build/docs/features/multi-platform-build)），所以 Windows NSIS 包在用户自己的 Windows 机器上本地构建（用户已决定），不用 CI，也不在 Mac 上试。
 - **测试设计**
   - **I（产物检查，脚本）**：构建后检查产物文件是否存在、文件名里的架构是否正确。
     - macOS 对 `.app` 执行 `codesign -dv`，断言输出里有 `Signature=adhoc`。
@@ -420,5 +420,5 @@ flowchart LR
 
 ### 待用户决定
 1. ~~SQLite 用哪个库~~ 已决定：用 `better-sqlite3`。理由是稳定、成熟，在服务器端原生编译可以接受；不用 `node:sqlite`。
-2. Windows NSIS 安装包在哪里构建：找一台 Windows 机器、用 CI，还是在 Mac 上试（需要实测）。
+2. ~~Windows NSIS 安装包在哪里构建~~ 已决定：在用户自己的 Windows 机器上本地构建，不用 CI，也不在 Mac 上试。
 3. 是否接受 `livekit-server-sdk` 作为 devDependency 来交叉验证令牌。如果不接受，就只用 `lk room join` 验证 LiveKit 是否接受令牌。
