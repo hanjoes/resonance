@@ -16,8 +16,8 @@
 3. **「只开 443、走 TURN/TLS」这条路径本地无法真实复现，列为上云后的验证项。** `--dev` 默认不开 TURN（已证实）。
    - 40 人上限中，Hub 那部分可以在本地完整验证。
    - SFU 部分用 `lk perf load-test` 在本地粗测；带宽和 NAT 只能上云再验。
-4. **测试框架只用 Node 标准库 `node:test`**，不引入 Vitest、Jest，也不引入 Playwright。
-   - Hub 的逻辑和协议、渲染进程里的纯函数、令牌交叉验证，都用 `node:test` 自动化。
+4. **Hub 用 Rust 写（用户已决定），客户端和 UI 不变。** Hub 测试用 `cargo test`，客户端测试只用 Node 标准库 `node:test`，不引入 Vitest、Jest，也不引入 Playwright。
+   - Hub 的逻辑和协议用 `cargo test`，渲染进程里的纯函数用 `node:test` 自动化。
    - Electron 窗口层面的行为，比如系统权限框、「取消」退出、macOS「仍要打开」，保留手工验收。
    - 每一步都按「红 → 绿 → 重构」推进。
 5. **和仓库现有文档有冲突，见第 5 节。** 最重要的一条：审定版说 electron-builder 默认会做 ad-hoc 签名，但现在的版本已经不做了。
@@ -45,10 +45,10 @@ flowchart LR
   subgraph PC["一台电脑（或局域网两台）"]
     E1["Electron 实例 A"]
     E2["Electron 实例 B（不同 --user-data-dir）"]
-    HUB["Hub：Node + ws + SQLite"]
+    HUB["Hub：Rust + tokio-tungstenite + SQLite"]
     LK["livekit-server --dev 127.0.0.1:7880"]
     LKCLI["lk：令牌 / 假发言人 / load-test"]
-    T["node:test：单元 / 集成 / 交叉验证"]
+    T["cargo test / node:test：单元 / 集成"]
   end
   E1 & E2 -- "ws 聊天/令牌" --> HUB
   E1 & E2 -- "WebRTC 信令+音频" --> LK
@@ -57,7 +57,7 @@ flowchart LR
   T -- "ws 客户端" --> HUB
   T -- "lk CLI / 参与者列表" --> LK
 ```
-本地环境里没有额外的信令服务器，也没有 coturn。`lk` 和 `node:test` 只是开发与测试工具，不进产品。
+本地环境里没有额外的信令服务器，也没有 coturn。`lk`、`cargo test` 和 `node:test` 只是开发与测试工具，不进产品。
 
 ## 2. 分阶段方案（每步含测试设计）
 - 每一步都只建立在上一步已验收的基础上。
@@ -69,6 +69,7 @@ flowchart LR
   - 一个窗口，显示「麦克风 OK：设备名」和电平条。
   - 主进程的权限处理只放行麦克风（依据 [Electron 安全清单](https://www.electronjs.org/docs/latest/tutorial/security)第 5 条）。
   - Mac 的 Info.plist 写好麦克风用途说明。
+  - 开发机装好 Rust 工具链（`rustup`，stable）和 C 编译器。Hub 从 P2 开始用 Rust 写；`rusqlite` 的 `bundled` 特性会编译 SQLite 的 C 代码，所以需要 C 编译器。
 - **验收**
   1. 首次运行弹出系统麦克风授权。
   2. 说话时电平条跳动。
@@ -106,8 +107,8 @@ flowchart LR
 
 ### P2 最小 Hub + ID 页
 - **交付物**
-  - **Hub**：Node 单进程，用 `ws` 加一张内存 ID 表。加入成功返回令牌；ID 已被占用返回 `id_taken`；ws 断开时释放 ID。
-  - **令牌**：用 `node:crypto` 自己签 HS256，不引 SDK。令牌格式见[官方文档](https://docs.livekit.io/frontends/authentication/tokens/)，推断十几行代码就够。验收第 4 条会检验 LiveKit 认不认。
+  - **Hub**：Rust 单进程，用 `tokio` + `tokio-tungstenite` 加一张内存 ID 表。加入成功返回令牌；ID 已被占用返回 `id_taken`；ws 断开时释放 ID。
+  - **令牌**：用 LiveKit 官方的 `livekit-api`（只开令牌功能）里的 `AccessToken` 签 HS256，不自己拼 JWT。令牌格式见[官方文档](https://docs.livekit.io/frontends/authentication/tokens/)。验收第 4 条会检验 LiveKit 认不认。
   - **ID 页**：一个输入框，加「生成」「确认」「取消」三个按钮。「生成」产生 `urn:uuid:` + `crypto.randomUUID()`，生成后仍可编辑。
   - **校验**：去掉首尾空白，不能为空，最长 128 个字符。
   - **协议**（这里一次定全，后面各步按需实现）：消息都是 JSON，用 `type` 字段区分。
@@ -115,6 +116,7 @@ flowchart LR
     - Hub 发：`joined{token, users, history}`、`user_joined{id}`、`user_left{id}`、`chat{id, sender_id, text, created_at}`、`history{messages}`、`error{code}`。
     - `error.code` 取值：`invalid_id`、`id_taken`、`too_long`、`invalid`、`room_full`。
     - P2 只实现 `join`、`joined{token}`、`error`；`chat`、`user_joined`、`user_left` 和 `joined.users` 在 P3 实现，`history` 和 `joined.history` 在 P4 实现。
+  - **协议同步**：仓库里放一个 `protocol-fixtures/` 目录，每种消息一个 JSON 样例。Hub 的 Rust 测试用 `serde_json` 解析并往返这些样例，客户端的 `node:test` 也解析并往返同样的样例，两边对不上时测试就会失败。协议变更时先改样例。不用代码生成工具。
 - **验收**
   1. 同一个 ID 第二次登录收到 `id_taken`，页面停在 ID 页并给出提示。
   2. 点「生成」20 次，得到 20 个互不相同、格式合法的 ID。
@@ -132,33 +134,32 @@ flowchart LR
   - **U（令牌）**
     - 解码 payload 后断言：`sub` 等于 ID，`video.room` 等于固定房间名，`video.roomJoin` 为 true，`exp` 大于 `nbf`。
     - 用同一密钥重算 HMAC，断言签名一致。
-  - **U（令牌交叉验证，devDependency）**
-    - 用 `livekit-server-sdk` 的 `TokenVerifier.verify()` 校验 Hub 签的令牌，断言不抛错，且 `identity` 等于 ID（[server SDK README](https://github.com/livekit/node-sdks)）。
-    - 它只在测试里使用，不进产品依赖。
   - **U（生成按钮，渲染进程纯函数）**：`newId()` 返回值匹配 `^urn:uuid:[0-9a-f-]{36}$`；调用 1000 次，结果全部唯一。
   - **I（ws 协议）**
-    - 起一个 Hub 监听随机端口，用 `ws` 客户端连两次。
+    - 在测试进程内起 Hub，监听 `127.0.0.1:0`，用 `tokio-tungstenite` 客户端连两次。
     - 断言：第一个客户端收到 `joined` 和令牌；第二个收到 `error`，`code` 为 `id_taken`。
     - 关闭第一个连接后，第二个重新加入成功。
   - **I（LiveKit 接受令牌）**：用 Hub 令牌执行 `lk room join`，断言 `lk room participants list` 里出现该 identity。
   - **M**：验收 3（「取消」退出进程），以及验收 4 的音频部分（能入房并且听得到）。
-  - **覆盖率**：Hub 核心逻辑（ID 表、校验、令牌）行覆盖率 ≥ 85%，用 `--test-coverage-include` 限定统计范围。
+  - **覆盖率**：Hub 核心逻辑（ID 表、校验、令牌）行覆盖率 ≥ 85%，用 `cargo-llvm-cov` 统计（开发工具，不是依赖）。
   - **通过标准**：U 和 I 全绿，并达到覆盖率门槛，M 通过。
 - **TDD 示例（id_taken）**
-  1. **红**：先写测试，此时 `ids.js` 还不存在。
-     ```js
-     import { test } from 'node:test';
-     import assert from 'node:assert/strict';
-     import { createRegistry } from '../hub/ids.js';
+  1. **红**：先写测试，此时 `ids.rs` 里还没有 `Registry`。
+     ```rust
+     #[cfg(test)]
+     mod tests {
+         use super::*;
 
-     test('同一 ID 第二次加入返回 id_taken', () => {
-       const reg = createRegistry();
-       assert.equal(reg.join('alice').ok, true);
-       assert.equal(reg.join('alice').error, 'id_taken');
-     });
+         #[test]
+         fn 同一_id_第二次加入返回_id_taken() {
+             let mut reg = Registry::new();
+             assert_eq!(reg.join("alice"), Ok(()));
+             assert_eq!(reg.join("alice"), Err(ErrorCode::IdTaken));
+         }
+     }
      ```
-     运行 `npm test`，报 `ERR_MODULE_NOT_FOUND`，测试失败。
-  2. **绿**：写最少的实现。`createRegistry` 内部用一个 `Set`：已有该 ID 就返回 `{ error: 'id_taken' }`，否则加入并返回 `{ ok: true }`。再次运行，测试通过。
+     运行 `cargo test`，因为 `Registry` 还不存在而编译失败，测试为红。
+  2. **绿**：写最少的实现。`Registry` 内部用一个 `HashSet`：已有该 ID 就返回 `Err(ErrorCode::IdTaken)`，否则加入并返回 `Ok(())`。再次运行，测试通过。
   3. **继续红绿**：逐条补上规范化、释放、非法 ID 的测试，每条都先看它失败，再实现。
   4. **重构**：在测试全绿的前提下整理代码，比如把 trim 和长度检查合成一个 `normalize` 函数。不新增抽象层。
   5. 之后把同样的行为搬到 ws 协议层，写成集成测试，同样先红后绿。
@@ -167,9 +168,9 @@ flowchart LR
 - **交付物**
   - Hub 广播 `user_joined`、`user_left`、`chat` 三种消息。
   - 聊天页分三块：消息区、输入框、在线列表。消息用 `textContent` 渲染，防 XSS。
-  - 每 30 秒 ping/pong 一次，收不到回应就 `terminate()`（做法见 [ws README](https://github.com/websockets/ws#how-to-detect-and-close-broken-connections)）。
+  - 每 30 秒 ping/pong 一次，收不到回应就断开连接，用 `tokio::time` 计时。
   - 单条消息最长 2000 字；收到非法 JSON 时 Hub 不崩。
-- **验收**（用 `node:test` 写集成测试）
+- **验收**（用 `cargo test` 写集成测试，Hub 在测试进程内起在 `127.0.0.1:0`，用 `tokio-tungstenite` 客户端连接）
   1. 3 个客户端看到一致的在线列表；关掉 1 个，其余两个在 1 秒内更新。
   2. 所有人看到的消息顺序一致。
   3. 用 `kill -STOP` 冻住一个客户端，大约 60 秒内 Hub 断开它并广播 `user_left`。
@@ -177,14 +178,13 @@ flowchart LR
 - **衔接**：只是新增消息类型，P2 的逻辑保持不变。
 - **测试设计**
   - **U（消息校验）**：`validateChat` 对 2000 字返回 ok，对 2001 字返回 `too_long`；对空串或非字符串返回 `invalid`。
-  - **U（心跳，用假时钟）**：`node:test` 的 MockTimers 在 v23.1.0 起稳定（已证实：[Node 测试文档](https://nodejs.org/api/test.html)）。
-    - 用一个假 socket 对象，记录 `ping` 和 `terminate` 的调用次数。
-    - `timers.tick(30000)` 后断言发出了一次 ping；再 tick 一次且期间没有 pong，断言调用了 `terminate`。
-    - 如果中间收到过 pong，断言没有调用 `terminate`。
-    - 这样不用真等 60 秒。
+  - **U（心跳，用假时钟）**：用 `tokio::time::pause` 暂停时间，再用 `tokio::time::advance` 推进，不用真等 60 秒。
+    - 用一个假连接对象，记录 ping 和断开的调用次数。
+    - 推进 30 秒后断言发出了一次 ping；再推进 30 秒且期间没有 pong，断言连接被断开。
+    - 如果中间收到过 pong，断言连接没有被断开。
   - **U（渲染数据）**：`formatMessage({sender_id, text})` 这类纯函数在 Node 里测试。凡是调用 `textContent` 的 DOM 代码不做单测，放进 M。
   - **I（广播）**
-    - 3 个 ws 客户端加入，断言每个客户端收到的在线列表都是这 3 个 ID。
+    - 3 个 `tokio-tungstenite` 客户端加入，断言每个客户端收到的在线列表都是这 3 个 ID。
     - 依次发送 5 条消息，断言三个客户端收到的顺序完全一致，且都带 `sender_id`。
     - 关闭一个客户端，断言其余客户端收到 `user_left`。
   - **I（健壮性）**：发送 `"{bad json"` 和 5000 字的消息，断言发送方收到 `error`，Hub 进程仍在，其他客户端还能正常收发。
@@ -198,7 +198,7 @@ flowchart LR
   - 一张表 `messages(id, sender_id, text, created_at)`，开启 WAL（[sqlite WAL](https://www.sqlite.org/wal.html)）。
   - 先写库，再广播。
   - 新用户加入时只发最近 50 条（审定版给的范围是 50–100）；「加载更早」按 `before_id` 往前翻页。
-  - SQLite 库用 `better-sqlite3`（用户已决定）：稳定、成熟，在服务器端原生编译可以接受。
+  - SQLite 库用 `rusqlite`，开 `bundled` 特性（Hub 已定为 Rust）：编译时自带 SQLite，服务器上不用另装 SQLite 库。`bundled` 会编译 C 代码，构建机需要 C 编译器。
 - **验收**
   1. 先发 120 条，新加入的人看到最近 50 条，一页页往前翻到最早一条，不重复也不漏。
   2. 重启 Hub 后历史还在，在线列表清空（审定版设计：在线状态只存在内存里）。
@@ -211,7 +211,7 @@ flowchart LR
     - 空库时 `recent` 返回空数组。
   - **U（WAL）**：对文件库断言 `PRAGMA journal_mode` 返回 `wal`。
   - **I（加入时的历史）**：先发 120 条，新客户端 join 后断言 `joined.history` 正好是 50 条，而且是最新的 50 条。
-  - **I（持久化）**：写入若干条后结束 Hub 子进程再重启，新客户端仍能拿到这些历史；在线列表为空。
+  - **I（持久化）**：写入若干条后结束 Hub 进程再重启，新客户端仍能拿到这些历史；在线列表为空。
   - **I（并发）**：40 个客户端同时各发 1 条，断言库里有 40 条，id 连续，并且每个客户端收到的顺序和 id 顺序一致。
   - **覆盖率**：存储层和 Hub 行覆盖率 ≥ 85%。
   - **通过标准**：U 和 I 全绿，并达到覆盖率门槛。
@@ -219,7 +219,7 @@ flowchart LR
 ### P5 40 人上限 + 本地容量
 - **交付物**
   - Hub 拒绝第 41 个人，返回 `room_full`。
-  - 一个开 40 个 ws 连接的小脚本。
+  - 一个开 40 个 ws 连接的 Rust 测试（`cargo test`），Hub 侧只用一套工具链，不另写脚本。
   - 用 `lk perf load-test` 做一次本地容量测试。
 - **验收**
   1. 40 个连接都进得去，第 41 个收到 `room_full`；退出一个人后，第 41 个能进。
@@ -231,7 +231,7 @@ flowchart LR
     - 第 3 次 join 返回 `room_full`。
     - 释放 1 个后可以再 join。
     - `room_full` 的连接不占用 ID。
-  - **I（40 个连接）**：40 个 ws 客户端加入，断言全部收到 `joined`；第 41 个收到 `room_full`。之后关闭 1 个，断言第 41 个重新加入成功。
+  - **I（40 个连接）**：40 个 `tokio-tungstenite` 客户端加入进程内起在 `127.0.0.1:0` 的 Hub，断言全部收到 `joined`；第 41 个收到 `room_full`。之后关闭 1 个，断言第 41 个重新加入成功。
   - **I（SFU 参与者数）**：`lk perf load-test --audio-publishers 3 --subscribers 37` 运行期间，轮询 `lk room participants list`，断言参与者数达到 40。这只说明 40 个参与者能同时在房间里，**不代表**音质达标。
   - **M**：验收 2 和 3 里真实客户端的听感，以及 CPU 观察。
   - **覆盖率**：Hub 行覆盖率 ≥ 85%。
