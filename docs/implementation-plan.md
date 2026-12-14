@@ -198,7 +198,7 @@ flowchart LR
   - 一张表 `messages(id, sender_id, text, created_at)`，开启 WAL（[sqlite WAL](https://www.sqlite.org/wal.html)）。
   - 先写库，再广播。
   - 新用户加入时只发最近 50 条（审定版给的范围是 50–100）；「加载更早」按 `before_id` 往前翻页。
-  - SQLite 库默认用 `node:sqlite`。它是 Node 标准库，不需要原生编译，从 v25.7.0 起是 Release Candidate（已证实：[Node 文档](https://nodejs.org/api/sqlite.html)），在 Node 24 上还是实验特性（推断）。
+  - SQLite 库用 `better-sqlite3`（用户已决定）：稳定、成熟，在服务器端原生编译可以接受。
 - **验收**
   1. 先发 120 条，新加入的人看到最近 50 条，一页页往前翻到最早一条，不重复也不漏。
   2. 重启 Hub 后历史还在，在线列表清空（审定版设计：在线状态只存在内存里）。
@@ -370,7 +370,8 @@ flowchart LR
 | `electron`、`electron-builder` | 审定版指定 |
 | `livekit-client` | 实现 LiveKit 的信令和媒体协议，标准库没有替代 |
 | `ws` | Node 标准库没有 WebSocket 服务端（推断）；测试里也用它当客户端 |
-| `node:sqlite`、`node:crypto`、`node:test` | 都是标准库，不新增依赖 |
+| `better-sqlite3` | 用户已决定：稳定、成熟，在服务器端原生编译可以接受；Node 标准库的 `node:sqlite` 在 Node 24 上还是实验特性 |
+| `node:crypto`、`node:test` | 都是标准库，不新增依赖 |
 | `livekit-server-sdk`（仅 devDependency） | 交叉验证 Hub 自己签的令牌，产品运行时不需要 |
 
 另外，`livekit-server` 和 `lk` 只是开发和部署时用的工具，不进入产品。
@@ -418,6 +419,6 @@ flowchart LR
 | **TDD：变异测试、快照测试、性能基准测试** | 当前规模不需要 |
 
 ### 待用户决定
-1. SQLite 用哪个库：`node:sqlite`（标准库，但在 Node 24 上还是实验特性），还是 `better-sqlite3`（稳定，但要原生编译）。默认建议用前者。
+1. ~~SQLite 用哪个库~~ 已决定：用 `better-sqlite3`。理由是稳定、成熟，在服务器端原生编译可以接受；不用 `node:sqlite`。
 2. Windows NSIS 安装包在哪里构建：找一台 Windows 机器、用 CI，还是在 Mac 上试（需要实测）。
 3. 是否接受 `livekit-server-sdk` 作为 devDependency 来交叉验证令牌。如果不接受，就只用 `lk room join` 验证 LiveKit 是否接受令牌。
