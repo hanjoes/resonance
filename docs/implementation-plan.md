@@ -421,4 +421,4 @@ flowchart LR
 ### 待用户决定
 1. ~~SQLite 用哪个库~~ 已决定：用 `better-sqlite3`。理由是稳定、成熟，在服务器端原生编译可以接受；不用 `node:sqlite`。
 2. ~~Windows NSIS 安装包在哪里构建~~ 已决定：在用户自己的 Windows 机器上本地构建，不用 CI，也不在 Mac 上试。
-3. 是否接受 `livekit-server-sdk` 作为 devDependency 来交叉验证令牌。如果不接受，就只用 `lk room join` 验证 LiveKit 是否接受令牌。
+3. ~~是否接受 `livekit-server-sdk` 作为 devDependency~~ 已决定：接受，只作为 devDependency，用来离线交叉验证 Hub 签的 HS256 令牌，产品运行时不用它。
