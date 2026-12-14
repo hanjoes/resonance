@@ -276,7 +276,9 @@ flowchart LR
 ### P8 上云
 - **交付物**
   - 一台公网云服务器，2 vCPU / 4 GB，配三个域名：Hub、LiveKit、TURN。
-  - Caddy 在 443 上按域名分流。官方 VM 部署生成器会产出 `caddy.yaml` 和 `docker-compose.yaml`（已证实：[VM 部署](https://docs.livekit.io/transport/self-hosting/vm/)）。TURN/TLS 依赖 Caddy 的 layer4 插件（推断，依据 [Caddy 社区帖](https://caddy.community/t/how-to-combine-layer4-module-with-tls-and-http-modules/16586)）。
+  - 不用 Docker（用户已决定）：Hub、LiveKit、Caddy 三个都作为 systemd 服务运行，各一个 unit 文件，开机自启、崩溃自动重启。
+  - Caddy 在 443 上按域名分流。TURN/TLS 依赖 Caddy 的 layer4 插件（推断，依据 [Caddy 社区帖](https://caddy.community/t/how-to-combine-layer4-module-with-tls-and-http-modules/16586)），标准版 Caddy 不带这个插件，带插件的二进制二选一：用 `xcaddy build --with github.com/mholt/caddy-l4` 自己构建，或者在 [Caddy 下载页](https://caddyserver.com/download) 勾选 layer4 模块后下载。
+  - LiveKit 直接用官方发布的 `livekit-server` 二进制。官方 VM 部署生成器（[VM 部署](https://docs.livekit.io/transport/self-hosting/vm/)）只拿它产出的 `caddy.yaml` 和 LiveKit 配置内容做参考，它产出的 `docker-compose.yaml` 不用。
   - LiveKit 用正式密钥（**不能用 devkey**），并配置 `use_external_ip` 和 TURN `external_tls`（已证实：[config-sample](https://github.com/livekit/livekit/blob/master/config-sample.yaml)、[部署文档](https://docs.livekit.io/transport/self-hosting/deployment/)）。
   - Hub 用 systemd 运行，只监听 127.0.0.1，由 Caddy 反代；密钥放在环境文件里。
   - 客户端构建时把服务地址换成生产环境的 `wss://`。
@@ -388,7 +390,7 @@ flowchart LR
    |---|---|---|
    | 1 定协议 | P2「协议」一次定全消息格式；ID 规则就是 P2 的校验 | 无 |
    | 2 先通文字 | P3 聊天页和文字广播；P4 SQLite 历史，后加入的人能一直翻到最早一条 | 「先文字后语音」的顺序，本方案语音先行 |
-   | 3 接语音 | P1 客户端发布和订阅音频；P2 由 Hub 签发令牌 | 用 Docker 部署 LiveKit，本地改用 `livekit-server --dev` |
+   | 3 接语音 | P1 客户端发布和订阅音频；P2 由 Hub 签发令牌 | 容器化部署 LiveKit；本地改用 `livekit-server --dev`，上云用 systemd（见 P8） |
    | 4 补完善 | 静音见 P1 和 P6；心跳见 P3；SDK 重连见 P6；TLS 下跨网络通话见 P8 验收 4–5 | coturn（由 LiveKit 内置 TURN 承担）、说话指示和 Hub 自动重连（见未做清单） |
    | 5 压测扩容 | P5 本地容量；P8 验收 7 | 多节点、Redis |
 
@@ -406,7 +408,7 @@ flowchart LR
 | 限流 | 熟人圈子使用；只保留单条消息长度上限 |
 | 多房间、多节点、Redis | 审定版是单房间、单节点 |
 | TypeScript、前端框架、打包工具、ORM、日志库、配置库 | 页面简单，原生 JS 加 UMD 就够 |
-| 用 Docker 跑 Hub | systemd 就够；Docker 只用在官方生成的 LiveKit 和 Caddy 部分 |
+| 用 Docker 部署（Hub、LiveKit、Caddy 都不用） | 用户已决定全部用 systemd；单机三个进程，systemd 就够 |
 | CI/CD、自动更新、Apple 公证、Windows 代码签名 | 审定版 §6：发给朋友用不强制要求 |
 | E2EE | 审定版没采纳 |
 | 监控 | 当前规模不需要 |
