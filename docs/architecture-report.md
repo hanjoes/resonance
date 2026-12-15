@@ -24,7 +24,7 @@ Resonance is a real-time voice chat app. Status: Reviewed (Dec 14, 2026, 6:01 AM
 | | Item | Detail |
 | --- | --- | --- |
 | Host | One public-IP cloud VM (2 vCPU / 4 GB) | Runs everything below. |
-| Hub | One Node.js process: WebSocket hub + SQLite | Handles ID registration, the online user list, text history and LiveKit tokens. Signaling is handled by LiveKit (see item 3). |
+| Hub | One Rust process (tokio + tokio-tungstenite + rusqlite): WebSocket hub + SQLite | Handles ID registration, the online user list, text history and LiveKit tokens. Signaling is handled by LiveKit (see item 3). |
 | Data | Text history only | One SQLite table: messages (id, sender_id, text, created_at). IDs and presence are kept in memory. Audio is never stored. |
 | Network | Caddy on TCP 443 with three domains | Chat hub, LiveKit signaling and LiveKit TURN over TLS, routed by domain name. |
 | Open | Extra UDP port | UDP 443 or UDP 7882: open decision, see item 10. |
