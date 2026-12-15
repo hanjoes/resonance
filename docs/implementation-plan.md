@@ -261,7 +261,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
   - **U（错误码映射）**：纯函数 `errorText(code)`，断言 `id_taken`、`room_full`、`invalid_id`、`too_long` 各自映射到对应文案，未知错误码映射到兜底文案。
   - **U（页面切换状态）**：纯函数 `nextScreen(screen, event)`，断言 `chat` 页收到 `hub_closed` 后切到 `id` 页，并带上断开提示。
   - **M**：验收 1–3，包括真实关闭进程、断网恢复和 SDK 重连。
-  - **覆盖率**：这两个纯函数要求行覆盖率 100%，因为逻辑很小，容易做到；不代表整个 UI 的覆盖率。
+  - **覆盖率**：这两个纯函数要求行覆盖率 ≥ 90%，和 §3.4 渲染进程纯函数的门槛一致；不代表整个 UI 的覆盖率。
   - **通过标准**：U 全绿，M 通过。
 
 ### P7 打包三个目标平台
@@ -330,7 +330,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 ### 3.2 框架选型
 | 选项 | 结论 | 依据 |
 |---|---|---|
-| **cargo test**（Hub 的单元和集成测试） | **采用** | Rust 自带，零新增依赖。Hub 集成测试在测试进程内把 Hub 起在 `127.0.0.1:0`，用 `tokio-tungstenite` 客户端连接。心跳等计时测试用 `tokio::time::pause`。覆盖率用 `cargo-llvm-cov` 统计，它是开发工具，不是依赖 |
+| **cargo test**（Hub 的单元和集成测试） | **采用** | Rust 自带，零新增依赖。Hub 集成测试在测试进程内把 Hub 起在 `127.0.0.1:0`，用 `tokio-tungstenite` 客户端连接。心跳等计时测试用 `tokio::time::pause`，需要在 `[dev-dependencies]` 给 `tokio` 开 `test-util` 特性。覆盖率用 `cargo-llvm-cov` 统计，它是开发工具，不是依赖 |
 | **node:test**（客户端纯函数、集成） | **采用** | 标准库，零新增依赖。测试运行器从 v20 起稳定；watch 模式（`--watch`）从 v26.14.0 起稳定；MockTimers 从 v23.1.0 起稳定；覆盖率 `--experimental-test-coverage` 仍是实验特性，但够用；`--test-coverage-lines=N` 可设门槛，低于门槛时退出码为 1；`--test-coverage-include` 可限定统计文件（已证实：[Node 测试文档](https://nodejs.org/api/test.html)、[CLI 文档](https://nodejs.org/api/cli.html)）。Node 自带的类型擦除可以直接运行 `.ts`：从 v23.6.0/v22.18.0 起默认开启，从 v25.2.0/v24.12.0 起稳定（已证实：[Node TypeScript 文档](https://nodejs.org/api/typescript.html)）。限制：只支持可擦除语法，不能用 enum、参数属性、含运行时代码的 namespace；类型导入必须写 `import type`；导入必须带 `.ts` 扩展名。`tsconfig.json` 打开 `erasableSyntaxOnly`、`verbatimModuleSyntax` 和 `rewriteRelativeImportExtensions`。类型检查单独用 `tsc --noEmit`。类型会被替换成空白，所以覆盖率行号不受影响（推断，P0 验证） |
 | Vitest / Jest | 不用 | 功能上 node:test 已经够用，引入它们只会多一个第三方依赖和配置 |
 | `mock.module` | 不用 | 仍是早期开发状态，而且需要 `--experimental-test-module-mocks`（已证实：Node 测试文档）。用参数传入依赖即可，不需要模块级打桩 |
@@ -355,10 +355,10 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 | 命令 | 作用 |
 |---|---|
 | `cargo test` | Hub：跑 Hub 的全部单元测试和不依赖 LiveKit 的集成测试 |
-| `cargo llvm-cov --fail-under-lines 85` | Hub：统计行覆盖率，低于 85% 时失败（推断：参数名以 `cargo-llvm-cov` 实际版本为准） |
+| `cargo llvm-cov --ignore-filename-regex 'main\.rs' --fail-under-lines 85` | Hub：统计行覆盖率，低于 85% 时失败。排除只做启动的 `main.rs`，它没有单测，覆盖率为 0%，计入会拉低总数（推断：参数名以 `cargo-llvm-cov` 实际版本为准） |
 | `npm test` | 客户端：`node --test`，跑渲染进程纯函数测试 |
 | `npm run test:watch` | 客户端：`node --test --watch`，开发时使用 |
-| `npm run test:coverage` | 客户端：`node --test --experimental-test-coverage --test-coverage-lines=90`，统计渲染进程纯函数 |
+| `npm run test:coverage` | 客户端：`node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-include='src/renderer/**/*.ts' --test-coverage-exclude='test/**'`，只统计渲染进程纯函数文件，排除测试目录（路径按实际目录调整）。不限定范围时，Node 22.18 会把测试文件也计入，覆盖率被抬高（代码审核员实测：73.7% 被抬到 80%） |
 | `npm run test:livekit` | 需要先起 `livekit-server --dev`，跑依赖 LiveKit 的集成测试 |
 | `npm run test:smoke:cloud` | P8 上云后运行的冒烟脚本 |
 | `npm run typecheck` | 客户端：`tsc --noEmit`，只做类型检查 |
@@ -387,7 +387,7 @@ Hub 用 Rust 写（用户已决定）。仓库目前只有文档，Hub 还没有
 |---|---|
 | `electron`、`electron-builder` | 审定版指定 |
 | `livekit-client` | 实现 LiveKit 的信令和媒体协议，标准库没有替代 |
-| `tokio`（Hub） | 异步运行时。Rust 标准库没有异步运行时，`tokio-tungstenite` 也依赖它 |
+| `tokio`（Hub） | 异步运行时。Rust 标准库没有异步运行时，`tokio-tungstenite` 也依赖它。`[dev-dependencies]` 里的 `tokio` 要开 `test-util` 特性，`tokio::time::pause` 需要它；只开 `full` 会编译失败（`full` 不含 `test-util`） |
 | `tokio-tungstenite`（Hub） | WebSocket 服务端和测试客户端。Rust 标准库没有 WebSocket |
 | `rusqlite`，开 `bundled` 特性（Hub） | 读写 SQLite 历史。Rust 标准库没有 SQLite；`bundled` 自带 SQLite 源码，会编译 C 代码，构建机需要 C 编译器 |
 | `serde_json`（Hub，需要时加 `serde` 的 derive） | 解析和生成 JSON 协议消息。Rust 标准库没有 JSON |
